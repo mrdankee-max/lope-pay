@@ -1,0 +1,78 @@
+name: Build Lope Pay APK from ZIP
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lope-pay-ready.zip'
+      - '.github/workflows/build-apk-from-zip.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (ZIP only)
+        uses: actions/checkout@v4
+
+      - name: Verify and extract project ZIP on runner
+        run: |
+          test -f lope-pay-ready.zip || { echo "lope-pay-ready.zip not found in repository root"; exit 1; }
+          mkdir -p app-src
+          unzip -q lope-pay-ready.zip -d app-src
+          test -f app-src/package.json || { echo "ZIP must contain package.json at its root"; find app-src -maxdepth 3 -type f | head -80; exit 1; }
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: app-src/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Python image dependency
+        run: python3 -m pip install --user Pillow
+
+      - name: Install project dependencies
+        working-directory: app-src
+        run: npm install
+
+      - name: Generate Android project and sync Capacitor
+        working-directory: app-src
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply native project patch
+        working-directory: app-src
+        run: |
+          if [ -f native/patch_android.py ]; then
+            python3 native/patch_android.py
+          else
+            echo "native/patch_android.py not present; skipping patch"
+          fi
+
+      - name: Build debug APK
+        working-directory: app-src/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lope-pay-debug-apk
+          path: app-src/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
